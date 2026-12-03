@@ -8,7 +8,7 @@ export interface TemplatePersistence {
   tenant_id: string;
   name: string;
   channel: string;
-  subject: string;
+  subject: string | null;
   body: string;
   variables?: { key: string; required: boolean }[];
   created_at: Date;
@@ -19,7 +19,7 @@ export interface TemplateResponseDTO {
   id: string;
   name: string;
   channel: string;
-  subject: string;
+  subject: string | null;
   body: string;
   variables: { key: string; required: boolean }[];
   created_at: Date;

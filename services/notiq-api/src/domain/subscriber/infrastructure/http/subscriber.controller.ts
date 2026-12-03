@@ -32,7 +32,7 @@ export class SubscriberController {
 
     const subscriber = await this.createSubscriberUseCase.execute({
       tenantId,
-      externalId: body.external_id || body.externalId,
+      externalId: body.external_id ?? body.externalId,
       name: body.name,
       email: body.email,
       phone: body.phone,
@@ -68,7 +68,9 @@ export class SubscriberController {
     const subscriber = await this.updateSubscriberUseCase.execute({
       id: params.id,
       tenantId,
-      externalId: body.external_id || body.externalId,
+      // `??` would turn an explicit null into "not provided".
+      externalId:
+        body.external_id !== undefined ? body.external_id : body.externalId,
       name: body.name,
       email: body.email,
       phone: body.phone,

@@ -3,7 +3,7 @@ export type UpdateTemplateDTO = {
   id: string;
   name?: string;
   channel?: string;
-  subject?: string;
+  subject?: string | null;
   body?: string;
   variables?: { key: string; required?: boolean }[];
 };

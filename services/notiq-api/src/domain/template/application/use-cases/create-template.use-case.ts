@@ -16,17 +16,9 @@ export class CreateTemplateUsecase {
     const templateBody = TemplateBody.create(dto.body);
     const templateChannel = TemplateChannel.create(dto.channel);
 
-    let variables: TemplateVariable[] = [];
-    if (dto.variables && dto.variables.length > 0) {
-      variables = dto.variables.map((v) =>
-        TemplateVariable.create(v.key, v.required ?? false),
-      );
-    } else {
-      const extractedKeys = templateBody.extractVariables();
-      variables = extractedKeys.map((key) =>
-        TemplateVariable.create(key, false),
-      );
-    }
+    const variables = dto.variables?.map((v) =>
+      TemplateVariable.create(v.key, v.required ?? false),
+    );
 
     const template = Template.create(
       dto.tenantId,

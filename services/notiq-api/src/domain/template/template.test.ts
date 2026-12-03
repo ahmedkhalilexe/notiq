@@ -11,7 +11,9 @@ import { UpdateTemplateUsecase } from "./application/use-cases/update-template.u
 import { Template } from "./domain/entities/template.entity";
 import { TemplateNameInvalidError } from "./domain/errors/template-name-invalid.error";
 import { TemplateSubjectInvalidError } from "./domain/errors/template-subject-invalid.error";
+import { TemplateSubjectRequiredError } from "./domain/errors/template-subject-required.error";
 import { TemplateVariableExistsError } from "./domain/errors/template-variable-duplicate.error";
+import { TemplateVariableUnusedError } from "./domain/errors/template-variable-unused.error";
 import type { ITemplateRepository } from "./domain/repositories/template-repository.interface";
 import { TemplateBody } from "./domain/value-objects/template-body.vo";
 import { TemplateChannel } from "./domain/value-objects/template-channel.vo";
@@ -113,23 +115,100 @@ describe("Template Domain Entity", () => {
     expect(() => TemplateChannel.create("invalid-channel")).toThrow();
   });
 
-  it("should support adding, getting, and removing variables", () => {
+  it("derives variables from the placeholders in the subject and body", () => {
     const template = Template.create(
       TENANT_A,
-      "Test Template",
-      TemplateChannel.sms(),
-      "Subject line",
-      TemplateBody.create("OTP: {{otp}}"),
+      "Order shipped",
+      TemplateChannel.email(),
+      "Order {{order_id}} shipped",
+      TemplateBody.create("Hi {{ name }}, order {{order_id}} is on its way."),
+      [TemplateVariable.create("order_id", true)],
     );
 
-    const v1 = TemplateVariable.create("otp", true);
-    template.addVariable(v1);
-    expect(template.getVariables().length).toBe(1);
+    expect(
+      template.getVariables().map((v) => [v.key, v.required] as const),
+    ).toEqual([
+      ["order_id", true],
+      ["name", false],
+    ]);
+    expect(template.body.render({ name: "Sam", order_id: "42" })).toBe(
+      "Hi Sam, order 42 is on its way.",
+    );
+  });
 
-    expect(() => template.addVariable(v1)).toThrow(TemplateVariableExistsError);
+  it("rejects a declared variable that has no placeholder", () => {
+    expect(() =>
+      Template.create(
+        TENANT_A,
+        "Unused",
+        TemplateChannel.sms(),
+        null,
+        TemplateBody.create("OTP: {{otp}}"),
+        [TemplateVariable.create("code", true)],
+      ),
+    ).toThrow(TemplateVariableUnusedError);
+  });
 
-    template.removeVariable("otp");
-    expect(template.getVariables().length).toBe(0);
+  it("re-derives variables when the body or subject changes", () => {
+    const template = Template.create(
+      TENANT_A,
+      "Reset",
+      TemplateChannel.email(),
+      "Reset your password",
+      TemplateBody.create("Hi {{name}}, your code is {{code}}"),
+      [TemplateVariable.create("code", true)],
+    );
+
+    template.update({ body: TemplateBody.create("Code {{code}} for {{app}}") });
+    expect(
+      template.getVariables().map((v) => [v.key, v.required] as const),
+    ).toEqual([
+      ["code", true],
+      ["app", false],
+    ]);
+
+    template.update({ subject: "{{app}} password reset" });
+    expect(template.getVariables().map((v) => v.key)).toEqual(["app", "code"]);
+
+    template.update({ variables: [TemplateVariable.create("app", true)] });
+    expect(
+      template.getVariables().map((v) => [v.key, v.required] as const),
+    ).toEqual([
+      ["app", true],
+      ["code", true],
+    ]);
+  });
+
+  it("requires a subject for email only", () => {
+    const sms = Template.create(
+      TENANT_A,
+      "OTP",
+      TemplateChannel.sms(),
+      undefined,
+      TemplateBody.create("OTP: {{otp}}"),
+    );
+    expect(sms.subject).toBeNull();
+
+    expect(() =>
+      Template.create(
+        TENANT_A,
+        "Welcome",
+        TemplateChannel.email(),
+        "",
+        TemplateBody.create("Hello"),
+      ),
+    ).toThrow(TemplateSubjectRequiredError);
+
+    expect(() => sms.update({ channel: TemplateChannel.email() })).toThrow(
+      TemplateSubjectRequiredError,
+    );
+    // The rejected update left the template as it was.
+    expect(sms.channel.value).toBe("sms");
+
+    sms.update({ channel: TemplateChannel.email(), subject: "Your code" });
+    expect(() => sms.update({ subject: null })).toThrow(
+      TemplateSubjectRequiredError,
+    );
   });
 
   it("should update template fields and emit TemplateUpdatedEvent", () => {
@@ -305,6 +384,24 @@ describe("Template Application Use Cases", () => {
     expect(paginated.length).toBe(1);
   });
 
+  it("ListTemplateUsecase treats in-app as in_app", async () => {
+    const repo = new MockTemplateRepository();
+    await new CreateTemplateUsecase(repo, new MockEventDispatcher()).execute({
+      tenantId: TENANT_A,
+      name: "Banner",
+      channel: "in-app",
+      body: "Hello",
+    });
+
+    const found = await new ListTemplateUsecase(repo).execute({
+      tenantId: TENANT_A,
+      page: 1,
+      limit: 10,
+      channel: "in-app",
+    });
+    expect(found).toHaveLength(1);
+  });
+
   it("DeleteTemplateUsecase should soft delete the template", async () => {
     const repo = new MockTemplateRepository();
     const dispatcher = new MockEventDispatcher();
@@ -434,7 +531,7 @@ describe("TemplateMapper & Validator", () => {
         "Dup",
         TemplateChannel.email(),
         "Subject",
-        TemplateBody.create("body"),
+        TemplateBody.create("body {{a}}"),
         [
           TemplateVariable.create("a", false),
           TemplateVariable.create("a", true),
@@ -465,6 +562,23 @@ describe("TemplateMapper & Validator", () => {
     const { error: channelError } =
       createTemplateSchema.validate(invalidChannel);
     expect(channelError).toBeDefined();
+
+    const { subject: _subject, ...withoutSubject } = validCreate;
+    expect(createTemplateSchema.validate(withoutSubject).error).toBeDefined();
+    expect(
+      createTemplateSchema.validate({ ...withoutSubject, channel: "sms" })
+        .error,
+    ).toBeUndefined();
+
+    expect(
+      createTemplateSchema.validate({
+        ...validCreate,
+        variables: [{ key: "user-name" }],
+      }).error,
+    ).toBeDefined();
+    expect(() => TemplateVariable.create("user-name", false)).toThrow(
+      ValidationError,
+    );
 
     const { error: emptyUpdateError } = updateTemplateSchema.validate({});
     expect(emptyUpdateError).toBeDefined();

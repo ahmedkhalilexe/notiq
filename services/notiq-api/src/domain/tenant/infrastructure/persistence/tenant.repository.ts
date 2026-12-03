@@ -12,10 +12,17 @@ export class TenantRepository implements ITenantRepository {
     });
   }
 
-  async update(tenant: Tenant): Promise<void> {
-    await this.db("tenants")
-      .where("id", tenant.id)
-      .update(TenantMapper.toPersistence(tenant));
+  async delete(tenant: Tenant): Promise<void> {
+    await this.db.transaction(async (trx) => {
+      await trx("tenants")
+        .where("id", tenant.id)
+        .update({ deleted_at: tenant.deletedAt });
+
+      await trx("tenant_api")
+        .where("tenant_id", tenant.id)
+        .whereNull("revoked_at")
+        .update({ revoked_at: tenant.deletedAt, updated_at: tenant.deletedAt });
+    });
   }
 
   async findById(id: string): Promise<Tenant | null> {
