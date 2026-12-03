@@ -6,6 +6,13 @@ It provides tenant management, API key lifecycle management, subscriber manageme
 
 ---
 
+## 📖 API docs
+
+- `GET /docs` - Swagger UI. Use **Authorize** with the `access_token` from `POST /v1/api/auth/login`.
+- `GET /openapi.json` - the OpenAPI 3.1 document.
+
+The document is written in TypeScript, one `*.openapi.ts` file next to each domain's routes (`src/domain/<name>/infrastructure/http`), assembled in `src/infra/http/openapi/openapi.ts`. When you add or change a route, update its `*.openapi.ts` too: `src/infra/http/openapi/openapi.test.ts` fails when a served route is undocumented, a documented route is not served, or an operation's documented security does not match whether it actually requires a token.
+
 ## 🔑 Authentication
 
 Two mechanisms, for two kinds of caller:
