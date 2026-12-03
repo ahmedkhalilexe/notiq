@@ -45,6 +45,8 @@ export class Template {
       [],
     );
 
+    Template.assertUniqueVariableKeys(variables);
+
     const id = crypto.randomUUID();
 
     const template = new Template(
