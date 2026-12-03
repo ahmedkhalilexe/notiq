@@ -4,6 +4,28 @@
 
 ---
 
+## 🚦 Status
+
+The architecture below describes the target design. What exists today:
+
+**Implemented** (`notiq-api`)
+
+- Tenants: signup, login, current tenant, soft delete
+- API keys: create, list, revoke (hashed storage)
+- JWT auth middleware with tenant-scoped data access
+- Subscribers: CRUD with channel preferences
+- Templates: CRUD with `{{variable}}` extraction
+- Unit tests (`bun test`) and GitHub Actions CI
+
+**Planned**
+
+- Notification trigger route (`POST /v1/api/notifications`) and RabbitMQ publishing
+- Worker delivery: `notiq-worker` is a skeleton (RabbitMQ client, DB connection, empty consumers); no email, in-app or SMS handlers yet
+- SMS channel (Twilio)
+- Redis (caching, rate limiting): not used anywhere in the code yet
+
+---
+
 ## 📌 Architecture & System Overview
 
 Notiq decouples synchronous tenant management requests from asynchronous, high-volume notification delivery using event-driven microservices.
