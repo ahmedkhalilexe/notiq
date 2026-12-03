@@ -2,13 +2,16 @@ import { ConflictError } from "../../../shared/errors/conflict-error";
 import type { DomainEvent } from "../../../shared/events";
 import { TemplateNameInvalidError } from "../errors/template-name-invalid.error";
 import { TemplateSubjectInvalidError } from "../errors/template-subject-invalid.error";
+import { TemplateSubjectRequiredError } from "../errors/template-subject-required.error";
 import { TemplateVariableExistsError } from "../errors/template-variable-duplicate.error";
+import { TemplateVariableUnusedError } from "../errors/template-variable-unused.error";
 import { TemplateCreatedEvent } from "../events/template-created.event";
 import { TemplateDeletedEvent } from "../events/template-deleted.event";
 import { TemplateUpdatedEvent } from "../events/template-updated.event";
 import type { TemplateBody } from "../value-objects/template-body.vo";
 import type { TemplateChannel } from "../value-objects/template-channel.vo";
-import type { TemplateVariable } from "../value-objects/template-variable.vo";
+import { extractPlaceholders } from "../value-objects/template-placeholder";
+import { TemplateVariable } from "../value-objects/template-variable.vo";
 
 export class Template {
   private _events: DomainEvent[] = [];
@@ -18,7 +21,7 @@ export class Template {
     readonly tenantId: string,
     private _name: string,
     private _channel: TemplateChannel,
-    private _subject: string,
+    private _subject: string | null,
     private _body: TemplateBody,
     private variables: TemplateVariable[] = [],
     readonly createdAt: Date,
@@ -29,21 +32,18 @@ export class Template {
     tenantId: string,
     name: string,
     channel: TemplateChannel,
-    subject: string,
+    subject: string | null | undefined,
     body: TemplateBody,
-    variables: TemplateVariable[] = [],
+    declaredVariables?: TemplateVariable[],
   ) {
-    const trimmedName = name.trim();
-    if (trimmedName.length < 2 || trimmedName.length > 100) {
-      throw new TemplateNameInvalidError();
-    }
-
-    const trimmedSubject = subject.trim();
-    if (trimmedSubject.length < 2 || trimmedSubject.length > 100) {
-      throw new TemplateSubjectInvalidError();
-    }
-
-    Template.assertUniqueVariableKeys(variables);
+    const trimmedName = Template.normalizeName(name);
+    const trimmedSubject = Template.normalizeSubject(subject, channel);
+    const variables = Template.resolveVariables(
+      trimmedSubject,
+      body,
+      declaredVariables,
+      [],
+    );
 
     const id = crypto.randomUUID();
 
@@ -69,7 +69,7 @@ export class Template {
     tenantId: string,
     name: string,
     channel: TemplateChannel,
-    subject: string,
+    subject: string | null,
     body: TemplateBody,
     variables: TemplateVariable[] = [],
     createdAt: Date,
@@ -91,7 +91,7 @@ export class Template {
   public update(params: {
     name?: string;
     channel?: TemplateChannel;
-    subject?: string;
+    subject?: string | null;
     body?: TemplateBody;
     variables?: TemplateVariable[];
   }): void {
@@ -99,34 +99,35 @@ export class Template {
       throw new ConflictError("Cannot update a deleted template");
     }
 
-    if (params.name !== undefined) {
-      const trimmedName = params.name.trim();
-      if (trimmedName.length < 2 || trimmedName.length > 100) {
-        throw new TemplateNameInvalidError();
-      }
-      this._name = trimmedName;
-    }
+    // Work everything out first so a rejected update changes nothing.
+    const name =
+      params.name !== undefined
+        ? Template.normalizeName(params.name)
+        : this._name;
+    const channel = params.channel ?? this._channel;
+    const subject = Template.normalizeSubject(
+      params.subject !== undefined ? params.subject : this._subject,
+      channel,
+    );
+    const body = params.body ?? this._body;
 
-    if (params.subject !== undefined) {
-      const trimmedSubject = params.subject.trim();
-      if (trimmedSubject.length < 2 || trimmedSubject.length > 100) {
-        throw new TemplateSubjectInvalidError();
-      }
-      this._subject = trimmedSubject;
-    }
+    const textChanged =
+      subject !== this._subject || body.value !== this._body.value;
+    const variables =
+      textChanged || params.variables !== undefined
+        ? Template.resolveVariables(
+            subject,
+            body,
+            params.variables,
+            this.variables,
+          )
+        : this.variables;
 
-    if (params.channel !== undefined) {
-      this._channel = params.channel;
-    }
-
-    if (params.body !== undefined) {
-      this._body = params.body;
-    }
-
-    if (params.variables !== undefined) {
-      Template.assertUniqueVariableKeys(params.variables);
-      this.variables = [...params.variables];
-    }
+    this._name = name;
+    this._channel = channel;
+    this._subject = subject;
+    this._body = body;
+    this.variables = variables;
 
     this._events.push(new TemplateUpdatedEvent(this.id));
   }
@@ -141,25 +142,64 @@ export class Template {
     this._events.push(new TemplateDeletedEvent(this.id, this._deletedAt));
   }
 
-  private static assertUniqueVariableKeys(variables: TemplateVariable[]): void {
-    const seen = new Set<string>();
-    for (const v of variables) {
-      if (seen.has(v.key)) {
+  private static normalizeName(name: string): string {
+    const trimmed = name.trim();
+    if (trimmed.length < 2 || trimmed.length > 100) {
+      throw new TemplateNameInvalidError();
+    }
+    return trimmed;
+  }
+
+  /** Only email has a subject line to fill; elsewhere it is optional. */
+  private static normalizeSubject(
+    subject: string | null | undefined,
+    channel: TemplateChannel,
+  ): string | null {
+    const trimmed = subject?.trim() || null;
+    if (trimmed === null) {
+      if (channel.value === "email") {
+        throw new TemplateSubjectRequiredError();
+      }
+      return null;
+    }
+    if (trimmed.length < 2 || trimmed.length > 100) {
+      throw new TemplateSubjectInvalidError();
+    }
+    return trimmed;
+  }
+
+  /**
+   * The placeholders in the subject and body are the variables. Declaring a
+   * variable only says whether it is required; a flag that was set before is
+   * kept for as long as its placeholder is still there.
+   */
+  private static resolveVariables(
+    subject: string | null,
+    body: TemplateBody,
+    declared: TemplateVariable[] | undefined,
+    current: ReadonlyArray<TemplateVariable>,
+  ): TemplateVariable[] {
+    const keys = extractPlaceholders(`${subject ?? ""}\n${body.value}`);
+
+    const declaredFlags = new Map<string, boolean>();
+    for (const v of declared ?? []) {
+      if (declaredFlags.has(v.key)) {
         throw new TemplateVariableExistsError();
       }
-      seen.add(v.key);
+      if (!keys.includes(v.key)) {
+        throw new TemplateVariableUnusedError(v.key);
+      }
+      declaredFlags.set(v.key, v.required);
     }
-  }
 
-  addVariable(variable: TemplateVariable): void {
-    if (this.variables.some((v) => v.key === variable.key)) {
-      throw new TemplateVariableExistsError();
-    }
-    this.variables.push(variable);
-  }
+    const currentFlags = new Map(current.map((v) => [v.key, v.required]));
 
-  removeVariable(key: string): void {
-    this.variables = this.variables.filter((v) => v.key !== key);
+    return keys.map((key) =>
+      TemplateVariable.create(
+        key,
+        declaredFlags.get(key) ?? currentFlags.get(key) ?? false,
+      ),
+    );
   }
 
   getVariables(): ReadonlyArray<TemplateVariable> {
@@ -174,7 +214,7 @@ export class Template {
     return this._channel;
   }
 
-  get subject(): string {
+  get subject(): string | null {
     return this._subject;
   }
 

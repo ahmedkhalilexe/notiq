@@ -1,5 +1,6 @@
 import type { Template } from "../../domain/entities/template.entity";
 import type { ITemplateRepository } from "../../domain/repositories/template-repository.interface";
+import { TemplateChannel } from "../../domain/value-objects/template-channel.vo";
 import type { ListTemplateDTO } from "../dtos/list-template.dto";
 
 export class ListTemplateUsecase {
@@ -12,7 +13,8 @@ export class ListTemplateUsecase {
       dto.tenantId,
       dto.page,
       dto.limit,
-      dto.channel,
+      // Accepts the same spellings as create ("in-app" is stored as "in_app").
+      dto.channel ? TemplateChannel.create(dto.channel).value : undefined,
     );
   }
 }

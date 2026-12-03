@@ -57,7 +57,7 @@ class MockTenantRepository implements ITenantRepository {
     this.tenants.set(tenant.id, tenant);
   }
 
-  async update(tenant: Tenant): Promise<void> {
+  async delete(tenant: Tenant): Promise<void> {
     this.tenants.set(tenant.id, tenant);
   }
 

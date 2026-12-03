@@ -1,6 +1,14 @@
 import Joi from "joi";
+import { VARIABLE_KEY_PATTERN } from "../../domain/value-objects/template-placeholder";
 
 const allowedChannels = ["email", "sms", "in_app", "in-app"];
+
+const subjectSchema = Joi.string().trim().min(2).max(100).messages({
+  "string.min": "Template subject must be at least 2 characters",
+  "string.max": "Template subject cannot exceed 100 characters",
+  "string.empty": "Template subject is required",
+  "any.required": "Template subject is required",
+});
 
 export const createTemplateSchema = Joi.object({
   name: Joi.string().trim().min(2).max(100).required().messages({
@@ -20,11 +28,12 @@ export const createTemplateSchema = Joi.object({
       "any.required": "Channel is required",
     }),
 
-  subject: Joi.string().trim().min(2).max(100).required().messages({
-    "string.min": "Template subject must be at least 2 characters",
-    "string.max": "Template subject cannot exceed 100 characters",
-    "string.empty": "Template subject is required",
-    "any.required": "Template subject is required",
+  // Only email has a subject line; sms and in_app may omit it.
+  subject: Joi.when("channel", {
+    is: "email",
+    // biome-ignore lint/suspicious/noThenProperty: `then` is Joi's conditional API
+    then: subjectSchema.required(),
+    otherwise: subjectSchema.allow(null, "").optional(),
   }),
 
   body: Joi.string().trim().min(1).required().messages({
@@ -38,10 +47,11 @@ export const createTemplateSchema = Joi.object({
         key: Joi.string()
           .trim()
           .max(64)
-          .pattern(/^[a-zA-Z0-9_-]+$/)
+          .pattern(VARIABLE_KEY_PATTERN)
           .required()
           .messages({
-            "string.pattern.base": "Variable key contains invalid characters",
+            "string.pattern.base":
+              "Variable key may only contain letters, digits and underscores",
             "string.empty": "Variable key cannot be empty",
             "any.required": "Variable key is required",
           }),
@@ -67,11 +77,9 @@ export const updateTemplateSchema = Joi.object({
       "string.empty": "Channel cannot be empty",
     }),
 
-  subject: Joi.string().trim().min(2).max(100).optional().messages({
-    "string.min": "Template subject must be at least 2 characters",
-    "string.max": "Template subject cannot exceed 100 characters",
-    "string.empty": "Template subject cannot be empty",
-  }),
+  // Whether it may be cleared depends on the stored channel, so the entity
+  // decides.
+  subject: subjectSchema.allow(null, "").optional(),
 
   body: Joi.string().trim().min(1).optional().messages({
     "string.empty": "Template body cannot be empty",
@@ -83,10 +91,11 @@ export const updateTemplateSchema = Joi.object({
         key: Joi.string()
           .trim()
           .max(64)
-          .pattern(/^[a-zA-Z0-9_-]+$/)
+          .pattern(VARIABLE_KEY_PATTERN)
           .required()
           .messages({
-            "string.pattern.base": "Variable key contains invalid characters",
+            "string.pattern.base":
+              "Variable key may only contain letters, digits and underscores",
             "string.empty": "Variable key cannot be empty",
             "any.required": "Variable key is required",
           }),

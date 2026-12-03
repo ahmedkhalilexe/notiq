@@ -1,4 +1,8 @@
 import { TemplateBodyInvalidError } from "../errors/template-body-invalid.error";
+import {
+  extractPlaceholders,
+  renderPlaceholders,
+} from "./template-placeholder";
 
 export class TemplateBody {
   private constructor(public readonly value: string) {}
@@ -11,14 +15,10 @@ export class TemplateBody {
   }
 
   extractVariables(): string[] {
-    const matches = this.value.match(/\{\{(\w+)\}\}/g);
-    // A placeholder may be used several times; it is still one variable.
-    return matches ? [...new Set(matches.map((m) => m.slice(2, -2)))] : [];
+    return extractPlaceholders(this.value);
   }
 
   render(variables: Record<string, string>): string {
-    return this.value.replace(/\{\{(\w+)\}\}/g, (_, key) => {
-      return variables[key] ?? `{{${key}}}`;
-    });
+    return renderPlaceholders(this.value, variables);
   }
 }

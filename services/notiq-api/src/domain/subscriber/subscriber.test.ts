@@ -5,13 +5,16 @@ import { CreateSubscriberUseCase } from "./application/use-cases/create-subscrib
 import { DeleteSubscriberUseCase } from "./application/use-cases/delete-subscriber.use-case";
 import { GetSubscriberUseCase } from "./application/use-cases/get-subscriber.use-case";
 import { ListSubscribersUseCase } from "./application/use-cases/list-subscribers.use-case";
+import { UpdateSubscriberUseCase } from "./application/use-cases/update-subscriber.use-case";
 import { UpdateSubscriberPreferenceUseCase } from "./application/use-cases/update-subscriber-preference.use-case";
 import { Subscriber } from "./domain/entities/subscriber.entity";
+import { SubscriberChannelValueNotAllowedError } from "./domain/errors/subscriber-channel-value-not-allowed.error";
 import { SubscriberEmailExistsError } from "./domain/errors/subscriber-email-exists.error";
 import { SubscriberExternalIdExistsError } from "./domain/errors/subscriber-external-id-exists.error";
 import { SubscriberIdentifierMissingError } from "./domain/errors/subscriber-identifier-missing.error";
 import { SubscriberInvalidChannelError } from "./domain/errors/subscriber-invalid-channel.error";
 import { SubscriberNotFoundError } from "./domain/errors/subscriber-not-found.error";
+import { SubscriberPhoneInvalidError } from "./domain/errors/subscriber-phone-invalid.error";
 import type {
   ISubscriberRepository,
   ListSubscribersFilter,
@@ -21,6 +24,7 @@ import {
   createSubscriberSchema,
   listSubscribersQuerySchema,
   updatePreferenceSchema,
+  updateSubscriberSchema,
 } from "./infrastructure/http/subscriber.validator";
 import { SubscriberMapper } from "./infrastructure/mappers/subscriber.mapper";
 
@@ -321,12 +325,12 @@ describe("Subscriber Application Use Cases", () => {
     const s1 = await createUseCase.execute({
       tenantId: "tenant-1",
       email: "s1@example.com",
-      phone: "+111",
+      phone: "+14155550111",
     });
     const s2 = await createUseCase.execute({
       tenantId: "tenant-1",
       email: "s2@example.com",
-      phone: "+222",
+      phone: "+14155550222",
     });
 
     await prefUseCase.execute({
@@ -384,7 +388,7 @@ describe("SubscriberMapper & Validators", () => {
       tenantId: "tenant-1",
       externalId: "ext-1",
       email: "map@example.com",
-      phone: "+123",
+      phone: "+14155550123",
       channels: [
         SubscriberChannelPreference.create("in_app", true, "push_token_999"),
       ],
@@ -442,6 +446,182 @@ describe("SubscriberMapper & Validators", () => {
       enabled: false,
     });
     expect(validQuery).toBeUndefined();
+  });
+});
+
+describe("Subscriber contact details and channel values", () => {
+  it("delivers email and sms to the profile email and phone", () => {
+    const subscriber = Subscriber.create({
+      tenantId: "tenant-1",
+      email: "a@example.com",
+      phone: "+14155550100",
+      channels: [SubscriberChannelPreference.create("email", false)],
+    });
+
+    expect(subscriber.getChannelPreference("email")?.value).toBe(
+      "a@example.com",
+    );
+    expect(subscriber.getChannelPreference("email")?.enabled).toBe(false);
+    expect(subscriber.getChannelPreference("sms")?.value).toBe("+14155550100");
+
+    subscriber.updateProfile({ email: "b@example.com" });
+    expect(subscriber.getChannelPreference("email")?.value).toBe(
+      "b@example.com",
+    );
+    expect(subscriber.getChannelPreference("email")?.enabled).toBe(false);
+  });
+
+  it("drops the address but keeps the opt-out when email or phone is cleared", () => {
+    const subscriber = Subscriber.create({
+      tenantId: "tenant-1",
+      externalId: "user-1",
+      email: "a@example.com",
+      phone: "+14155550100",
+    });
+    subscriber.setChannelPreference("email", false);
+
+    subscriber.updateProfile({ email: null, phone: "" });
+
+    expect(subscriber.email).toBeNull();
+    expect(subscriber.phone).toBeNull();
+    expect(subscriber.getChannelPreference("email")?.value).toBeNull();
+    expect(subscriber.getChannelPreference("email")?.enabled).toBe(false);
+    expect(subscriber.getChannelPreference("sms")?.value).toBeNull();
+  });
+
+  it("adds the channel when an email or phone is set later", () => {
+    const subscriber = Subscriber.create({
+      tenantId: "tenant-1",
+      externalId: "user-1",
+    });
+    expect(subscriber.getChannels()).toHaveLength(0);
+
+    subscriber.updateProfile({ phone: "+14155550100" });
+
+    expect(subscriber.getChannelPreference("sms")?.value).toBe("+14155550100");
+    expect(subscriber.getChannelPreference("sms")?.enabled).toBe(true);
+  });
+
+  it("ignores a stored channel value that disagrees with the profile", () => {
+    const subscriber = SubscriberMapper.toDomain(
+      {
+        id: "sub-1",
+        tenant_id: "tenant-1",
+        external_id: null,
+        name: null,
+        email: "profile@example.com",
+        phone: null,
+        created_at: new Date(),
+        updated_at: new Date(),
+        deleted_at: null,
+      },
+      [
+        {
+          subscriber_id: "sub-1",
+          channel: "email",
+          value: "stale@example.com",
+          enabled: true,
+        },
+      ],
+    );
+
+    expect(subscriber.getChannelPreference("email")?.value).toBe(
+      "profile@example.com",
+    );
+  });
+
+  it("rejects a value for email/sms but keeps one for in_app", () => {
+    const subscriber = Subscriber.create({
+      tenantId: "tenant-1",
+      email: "a@example.com",
+    });
+
+    expect(() =>
+      subscriber.setChannelPreference("email", true, "other@example.com"),
+    ).toThrow(SubscriberChannelValueNotAllowedError);
+    expect(() =>
+      subscriber.setChannelPreference("sms", true, "+14155550100"),
+    ).toThrow(SubscriberChannelValueNotAllowedError);
+
+    subscriber.setChannelPreference("in_app", true, "device-1");
+    subscriber.setChannelPreference("in_app", false);
+    expect(subscriber.getChannelPreference("in_app")?.value).toBe("device-1");
+    expect(subscriber.getChannelPreference("in_app")?.enabled).toBe(false);
+  });
+
+  it("rejects phone numbers that are not E.164", () => {
+    expect(() =>
+      Subscriber.create({ tenantId: "tenant-1", phone: "0612345678" }),
+    ).toThrow(SubscriberPhoneInvalidError);
+
+    const subscriber = Subscriber.create({
+      tenantId: "tenant-1",
+      email: "a@example.com",
+    });
+    expect(() => subscriber.updateProfile({ phone: "call me" })).toThrow(
+      SubscriberPhoneInvalidError,
+    );
+  });
+
+  it("UpdateSubscriberUseCase clears external_id when another identifier remains", async () => {
+    const repo = new MockSubscriberRepository();
+    const dispatcher = new MockEventDispatcher();
+    const created = await new CreateSubscriberUseCase(repo, dispatcher).execute(
+      { tenantId: "tenant-1", externalId: "user-1", email: "a@example.com" },
+    );
+    const update = new UpdateSubscriberUseCase(repo, dispatcher);
+
+    const updated = await update.execute({
+      id: created.id,
+      tenantId: "tenant-1",
+      externalId: null,
+    });
+    expect(updated.externalId).toBeNull();
+
+    await expect(
+      update.execute({ id: created.id, tenantId: "tenant-1", email: null }),
+    ).rejects.toThrow(SubscriberIdentifierMissingError);
+  });
+
+  it("validators reject channel values, bad phones and duplicate channels", () => {
+    const invalid = [
+      createSubscriberSchema.validate({
+        email: "a@example.com",
+        channels: [{ channel: "email", value: "b@example.com" }],
+      }),
+      createSubscriberSchema.validate({ phone: "0612345678" }),
+      createSubscriberSchema.validate({
+        email: "a@example.com",
+        channels: [{ channel: "in_app" }, { channel: "in-app" }],
+      }),
+      updateSubscriberSchema.validate({
+        channels: [{ channel: "sms" }, { channel: "sms", enabled: false }],
+      }),
+      updatePreferenceSchema.validate({
+        channel: "sms",
+        enabled: true,
+        value: "+14155550100",
+      }),
+    ];
+    for (const { error } of invalid) {
+      expect(error).toBeDefined();
+    }
+
+    const valid = [
+      createSubscriberSchema.validate({
+        phone: "+14155550100",
+        channels: [{ channel: "in_app", value: "device-1" }],
+      }),
+      updateSubscriberSchema.validate({ phone: null, external_id: null }),
+      updatePreferenceSchema.validate({
+        channel: "in-app",
+        enabled: true,
+        value: "device-1",
+      }),
+    ];
+    for (const { error } of valid) {
+      expect(error).toBeUndefined();
+    }
   });
 });
 

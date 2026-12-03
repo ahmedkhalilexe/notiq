@@ -25,7 +25,22 @@ Create ➔ List ➔ Revoke ➔ Verify. All routes act on the token's tenant:
 - `GET /v1/api/api-keys` - list keys (`id`, `name`, `status`, `created_at`, `revoked_at`). Plaintext keys and hashes are never exposed.
 - `DELETE /v1/api/api-keys/:keyId` - revoke a key. Revoked keys are kept with a `revoked_at` timestamp; revoking twice returns `409`.
 
-Keys are stored as **SHA-256 hashes**.
+Keys are stored as **SHA-256 hashes**. Deleting the tenant (`DELETE /v1/api/tenants/me`) revokes all of its keys in the same transaction.
+
+## 👤 Subscribers
+
+- A subscriber needs at least one of `external_id`, `email` or `phone`. Send `null` to clear a field; clearing the last one returns `400`.
+- `phone` must be E.164 (`+14155552671`).
+- The `email` and `sms` channels are delivered to the subscriber's `email` and `phone`. Their `value` is read-only: sending one in `channels[]` or `PATCH /subscribers/:id/preferences` returns `400`. Only `in_app` accepts a `value`.
+- Setting an email or phone adds its channel (enabled). Clearing it keeps the channel row with a `null` value, so an opt-out (`enabled: false`) survives.
+- A channel may appear only once in `channels[]`.
+
+## 📝 Templates
+
+- Channels: `email`, `sms`, `in_app` (`in-app` is accepted and stored as `in_app`, in bodies and in the `?channel=` filter).
+- `subject` is required for `email` and optional for `sms` and `in_app`.
+- Variables are the `{{key}}` placeholders found in the subject and body (`key` is letters, digits and underscores; `{{ key }}` also works). They are re-derived whenever the subject or body changes.
+- The `variables` array only marks placeholders as `required`. A key with no placeholder returns `400 TEMPLATE_VARIABLE_UNUSED`; a `required` flag is kept for as long as its placeholder remains.
 
 ## ⚠️ Error responses
 

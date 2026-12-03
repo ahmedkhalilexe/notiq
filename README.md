@@ -192,7 +192,7 @@ Configuration: `JWT_SECRET` (required, at least 32 characters; the API refuses t
 - `POST /v1/api/tenants` - Sign up: create a tenant. **Public**.
 - `POST /v1/api/auth/login` - Exchange `{ "email", "password" }` for `{ access_token, token_type, expires_in, tenant }`. **Public**. Unknown email and wrong password return the same `401 INVALID_CREDENTIALS`.
 - `GET /v1/api/tenants/me` - Current tenant (from token).
-- `DELETE /v1/api/tenants/me` - Soft delete the current tenant.
+- `DELETE /v1/api/tenants/me` - Soft delete the current tenant and revoke its API keys.
 - Refresh tokens, logout and password reset are **not implemented yet**; a token is valid until it expires or the tenant is deleted.
 
 ### 🔐 API Key Management
@@ -206,7 +206,7 @@ API keys are decoupled from tenant creation and support a complete lifecycle (**
 
 ### 👤 Subscribers
 
-- `POST /v1/api/subscribers` - Create subscriber with channel preferences (e.g. `{ email: "user@example.com", in_app: true }`).
+- `POST /v1/api/subscribers` - Create subscriber with channel preferences (e.g. `{ "email": "user@example.com", "phone": "+14155552671", "channels": [{ "channel": "in_app", "enabled": true }] }`).
 - `GET /v1/api/subscribers` - List subscribers per tenant.
 - `GET /v1/api/subscribers/:id` - Get subscriber profile & channels.
 - `PATCH /v1/api/subscribers/:id` - Update subscriber details/channels.
@@ -214,7 +214,7 @@ API keys are decoupled from tenant creation and support a complete lifecycle (**
 
 ### 📑 Templates
 
-- `POST /v1/api/templates` - Create notification template with subject and body variables.
+- `POST /v1/api/templates` - Create notification template; `{{variables}}` are derived from the subject and body (`subject` is required for `email` only).
 - `GET /v1/api/templates` - List templates filtered by channel (`email`, `in_app`, `sms`).
 - `GET /v1/api/templates/:id` - Get template definition.
 - `PATCH /v1/api/templates/:id` - Update template subject/body/variables.

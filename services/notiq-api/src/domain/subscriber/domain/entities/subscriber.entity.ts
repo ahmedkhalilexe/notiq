@@ -1,10 +1,13 @@
 import { ConflictError } from "../../../shared/errors/conflict-error";
 import type { DomainEvent } from "../../../shared/events";
+import { SubscriberChannelValueNotAllowedError } from "../errors/subscriber-channel-value-not-allowed.error";
 import { SubscriberIdentifierMissingError } from "../errors/subscriber-identifier-missing.error";
+import { SubscriberPhoneInvalidError } from "../errors/subscriber-phone-invalid.error";
 import { SubscriberCreatedEvent } from "../events/subscriber-created.event";
 import { SubscriberDeletedEvent } from "../events/subscriber-deleted.event";
 import { SubscriberPreferenceUpdatedEvent } from "../events/subscriber-preference-updated.event";
 import { SubscriberUpdatedEvent } from "../events/subscriber-updated.event";
+import { isValidPhoneNumber } from "../value-objects/phone-number";
 import {
   SubscriberChannelPreference,
   type SupportedChannel,
@@ -53,30 +56,12 @@ export class Subscriber {
       throw new SubscriberIdentifierMissingError();
     }
 
+    if (trimmedPhone && !isValidPhoneNumber(trimmedPhone)) {
+      throw new SubscriberPhoneInvalidError();
+    }
+
     const id = crypto.randomUUID();
     const now = new Date();
-
-    const channelMap = new Map<SupportedChannel, SubscriberChannelPreference>();
-
-    if (params.channels) {
-      for (const ch of params.channels) {
-        channelMap.set(ch.channel, ch);
-      }
-    }
-
-    if (trimmedEmail && !channelMap.has("email")) {
-      channelMap.set(
-        "email",
-        SubscriberChannelPreference.create("email", true, trimmedEmail),
-      );
-    }
-
-    if (trimmedPhone && !channelMap.has("sms")) {
-      channelMap.set(
-        "sms",
-        SubscriberChannelPreference.create("sms", true, trimmedPhone),
-      );
-    }
 
     const subscriber = new Subscriber(
       id,
@@ -85,11 +70,16 @@ export class Subscriber {
       trimmedName,
       trimmedEmail,
       trimmedPhone,
-      Array.from(channelMap.values()),
+      [],
       now,
       now,
       null,
     );
+
+    for (const ch of params.channels ?? []) {
+      subscriber.storePreference(ch.channel, ch.enabled, ch.value);
+    }
+    subscriber.ensureAddressChannels();
 
     subscriber._events.push(
       new SubscriberCreatedEvent(subscriber.id, subscriber.tenantId),
@@ -151,20 +141,19 @@ export class Subscriber {
       throw new SubscriberIdentifierMissingError();
     }
 
+    if (newPhone && newPhone !== this._phone && !isValidPhoneNumber(newPhone)) {
+      throw new SubscriberPhoneInvalidError();
+    }
+
     this._externalId = newExternalId;
     this._name = newName;
     this._email = newEmail;
     this._phone = newPhone;
     this._updatedAt = new Date();
 
-    const emailChannel = this._channels.get("email");
-    if (newEmail && emailChannel) {
-      this._channels.set("email", emailChannel.withValue(newEmail));
-    }
-    const smsChannel = this._channels.get("sms");
-    if (newPhone && smsChannel) {
-      this._channels.set("sms", smsChannel.withValue(newPhone));
-    }
+    // A cleared email/phone keeps its channel row, so an opt-out survives;
+    // the channel simply has no address until one is set again.
+    this.ensureAddressChannels();
 
     this._events.push(new SubscriberUpdatedEvent(this.id, this.tenantId));
   }
@@ -180,15 +169,7 @@ export class Subscriber {
       );
     }
 
-    const pref = SubscriberChannelPreference.create(
-      channel,
-      enabled,
-      value !== undefined
-        ? value
-        : (this._channels.get(channel as SupportedChannel)?.value ?? null),
-    );
-
-    this._channels.set(pref.channel, pref);
+    const pref = this.storePreference(channel, enabled, value);
     this._updatedAt = new Date();
 
     this._events.push(
@@ -199,6 +180,62 @@ export class Subscriber {
         pref.enabled,
       ),
     );
+  }
+
+  /**
+   * The email and sms channels have no value of their own: they are delivered
+   * to the profile email and phone. Only in_app carries a caller-supplied value.
+   */
+  private storePreference(
+    channel: string,
+    enabled: boolean,
+    value?: string | null,
+  ): SubscriberChannelPreference {
+    const requested = SubscriberChannelPreference.create(
+      channel,
+      enabled,
+      value ?? null,
+    );
+
+    if (requested.channel !== "in_app") {
+      const address = this.addressFor(requested.channel);
+      if (requested.value !== null && requested.value !== address) {
+        throw new SubscriberChannelValueNotAllowedError(requested.channel);
+      }
+      const stored = requested.withValue(null);
+      this._channels.set(stored.channel, stored);
+      return stored;
+    }
+
+    const stored =
+      value !== undefined
+        ? requested
+        : requested.withValue(this._channels.get("in_app")?.value ?? null);
+    this._channels.set(stored.channel, stored);
+    return stored;
+  }
+
+  private ensureAddressChannels(): void {
+    if (this._email && !this._channels.has("email")) {
+      this._channels.set("email", SubscriberChannelPreference.create("email"));
+    }
+    if (this._phone && !this._channels.has("sms")) {
+      this._channels.set("sms", SubscriberChannelPreference.create("sms"));
+    }
+  }
+
+  private addressFor(channel: SupportedChannel): string | null {
+    if (channel === "email") return this._email;
+    if (channel === "sms") return this._phone;
+    return null;
+  }
+
+  private withAddress(
+    pref: SubscriberChannelPreference,
+  ): SubscriberChannelPreference {
+    return pref.channel === "in_app"
+      ? pref
+      : pref.withValue(this.addressFor(pref.channel));
   }
 
   public delete(): void {
@@ -214,7 +251,9 @@ export class Subscriber {
   }
 
   public getChannels(): ReadonlyArray<SubscriberChannelPreference> {
-    return Array.from(this._channels.values());
+    return Array.from(this._channels.values(), (pref) =>
+      this.withAddress(pref),
+    );
   }
 
   public getChannelPreference(
@@ -222,7 +261,8 @@ export class Subscriber {
   ): SubscriberChannelPreference | undefined {
     let normalized = channel.toLowerCase().trim();
     if (normalized === "in-app") normalized = "in_app";
-    return this._channels.get(normalized as SupportedChannel);
+    const pref = this._channels.get(normalized as SupportedChannel);
+    return pref ? this.withAddress(pref) : undefined;
   }
 
   public isChannelEnabled(channel: string): boolean {
